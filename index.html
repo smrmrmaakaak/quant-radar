@@ -774,8 +774,7 @@
         byCode: {},          // merged lookup map for all 4,425 stocks
         market: "kr",
         horizon: "1d_cc",
-        // If user already has favorites -> open straight into Favorites! Otherwise show AI Picks 7 so radar is rich immediately
-        lens: savedFavs.length > 0 ? "watch" : "picks",
+        lens: "watch",       // Always start cleanly in ★ 내 즐겨찾기 (0 connected until user adds!)
         feedMode: "live",    // HONEST LIVE MODE BY DEFAULT!
         krMarketState: "CHECKING", // "OPEN" | "CLOSE" | "LOCAL_LIVE" | "CHECKING"
         speed: 1,
@@ -988,8 +987,10 @@
 
         state.nodes = chosen.slice(0, MAX_FAV).map(normalizeStock);
 
-        if (!state.selectedCode || (!state.nodes.some((x) => x.code === state.selectedCode) && state.nodes.length > 0)) {
-          state.selectedCode = state.nodes[0]?.code || state.selectedCode;
+        if (state.nodes.length === 0) {
+          state.selectedCode = null;
+        } else if (!state.selectedCode || !state.nodes.some((x) => x.code === state.selectedCode)) {
+          state.selectedCode = state.nodes[0]?.code || null;
         }
 
         renderRadarNodes();
@@ -1214,11 +1215,32 @@
         }
 
         if (!n) {
-          el.ddName.textContent = "종목을 선택해 주세요";
-          el.ddMeta.textContent = "상단 검색창에서 원하는 종목을 ★ 즐겨찾기에 추가할 수 있습니다 (최대 7개)";
+          el.ddName.textContent = "연결된 즐겨찾기 없음";
+          el.ddMeta.textContent = "상단 검색창에서 원하는 종목을 ★ 추가하면 레이더에 연결됩니다 (최대 7개)";
           el.ddPrice.textContent = "-";
           el.ddChg.textContent = "-";
-          el.pillarBody.textContent = "검색창에 'ㅅㅅㅈㅈ', 'SK하이닉스', 'NVDA' 등을 입력하고 [★ 추가]를 누르면 레이더에 바로 표시됩니다.";
+          el.ddChg.className = "dd-chg num";
+          el.legSup.textContent = "지지 -";
+          el.legMid.textContent = "1차목표 -";
+          el.legHi.textContent = "상단 -";
+          el.consensusGrid.innerHTML = ["LGBM", "CatB", "HistGB", "Linear", "Transf"].map((lb) => `
+            <div class="c-bar"><div class="c-bar-lbl">${lb}</div><div class="c-bar-val num">-</div><div class="c-bar-meter"><i style="width:0%"></i></div></div>
+          `).join("");
+          el.pillarBody.textContent = "아직 연결된 종목이 없습니다. 상단 검색창에 'ㅅㅅㅈㅈ', 'SK하이닉스', 'NVDA' 등을 입력하거나 [+ 즐겨찾기 추가]를 눌러 최대 7개까지 연결해 보세요.";
+          el.btnDdStar.textContent = `☆ 즐겨찾기 (0/${MAX_FAV})`;
+          el.btnDdStar.classList.remove("on");
+          el.fvLine1.textContent = "연결된 즐겨찾기 없음 (0 / 7)";
+          el.fvLine2.textContent = "상단 검색창(/) 또는 [+ 즐겨찾기 추가]로 내 종목을 연결하거나, [AI 추천 7] 탭에서 엔진 추천을 확인하세요.";
+          el.simStop.textContent = "-"; el.simStopPct.textContent = "-";
+          el.simMid.textContent = "-"; el.simMidPct.textContent = "-";
+          el.simHi.textContent = "-"; el.simShares.textContent = "종목 선택 대기";
+          el.rrText.textContent = "1차 손익비 1 : -";
+          const c = el.candleCanvas, dpr = window.devicePixelRatio || 1;
+          const w = c.clientWidth || 340, h = c.clientHeight || 124;
+          c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+          const ctx = c.getContext("2d"); ctx.scale(dpr, dpr); ctx.clearRect(0, 0, w, h);
+          ctx.fillStyle = "#9bb0d3"; ctx.font = "600 12px Pretendard, sans-serif"; ctx.textAlign = "center";
+          ctx.fillText("즐겨찾기 종목을 연결하면 30일 캔들·목표밴드가 표시됩니다", w / 2, h / 2 + 4);
           return;
         }
 
@@ -1515,7 +1537,6 @@
 
       // Real-Time Naver JSONP (KR) + Local Live Proxy (KR/NXT + US)
       function fetchNaverJsonp(codes) {
-        if (!codes.length) return Promise.resolve({ quotes: {}, marketState: null });
         return new Promise((resolve) => {
           const cb = "__qr_live_" + Math.floor(Math.random() * 1e9);
           const sc = document.createElement("script");
@@ -1545,13 +1566,13 @@
             resolve({ quotes, marketState });
           };
           sc.onerror = () => { cleanup(); resolve({ quotes: {}, marketState: null }); };
-          sc.src = `https://polling.finance.naver.com/api/realtime?query=SERVICE_INDEX:KOSPI|SERVICE_ITEM:${codes.join(",")}&_callback=${cb}&_t=${Date.now()}`;
+          const qStr = codes.length ? `SERVICE_INDEX:KOSPI|SERVICE_ITEM:${codes.join(",")}` : "SERVICE_INDEX:KOSPI";
+          sc.src = `https://polling.finance.naver.com/api/realtime?query=${qStr}&_callback=${cb}&_t=${Date.now()}`;
           document.head.appendChild(sc);
         });
       }
 
       async function pollLive() {
-        if (!state.nodes.length) return;
         const krCodes = state.nodes.filter((n) => n.unit !== "$").map((n) => n.code);
         const usCodes = state.nodes.filter((n) => n.unit === "$").map((n) => n.code);
         const merged = {};
@@ -1572,20 +1593,15 @@
           } catch (_) {}
         }
 
-        // 2) Official Naver Real-Time JSONP directly from browser (works on Firebase Hosting!)
-        if (krCodes.length) {
-          const { quotes, marketState } = await fetchNaverJsonp(krCodes);
-          for (const [cd, q] of Object.entries(quotes)) {
-            if (!merged[cd]) merged[cd] = q;
-          }
-          if (marketState === "OPEN") state.krMarketState = "OPEN";
-          else if (marketState) state.krMarketState = "CLOSE";
-          else if (usedLocalProxy) state.krMarketState = "LOCAL_LIVE";
-        } else if (usedLocalProxy) {
-          state.krMarketState = "LOCAL_LIVE";
-        } else {
-          state.krMarketState = "CLOSE";
+        // 2) Official Naver Real-Time JSONP directly from browser (works on static sites & checks KRX OPEN/CLOSE even at 0 stocks!)
+        const { quotes, marketState } = await fetchNaverJsonp(krCodes);
+        for (const [cd, q] of Object.entries(quotes)) {
+          if (!merged[cd]) merged[cd] = q;
         }
+        if (marketState === "OPEN") state.krMarketState = "OPEN";
+        else if (marketState) state.krMarketState = "CLOSE";
+        else if (usedLocalProxy) state.krMarketState = "LOCAL_LIVE";
+        else state.krMarketState = "CLOSE";
 
         state.lastPollTimeStr = fmtHMS(new Date());
         state.nodes.forEach((n, idx) => {
@@ -2097,8 +2113,7 @@
           })(),
         ]);
 
-        // If user has favorites saved in localStorage, stay in Favorites lens; else default to AI Picks 7
-        if (state.watchlist.length === 0) state.lens = "picks";
+        // Always start cleanly on ★ 내 즐겨찾기 (0 connected when empty; connections grow 1→7 as user stars!)
         syncToolbarButtons();
         buildActiveNodes();
       }
